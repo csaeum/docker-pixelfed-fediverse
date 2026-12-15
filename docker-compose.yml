@@ -1,0 +1,383 @@
+# ========================================
+# Pixelfed - Nginx + PHP-FPM Stack - docker-compose.yml - START
+# WSC Standard Stack
+# ========================================
+
+services:
+
+  # ========================================
+  # Pixelfed App (nginx + PHP-FPM, serversideup/php-Image)
+  # Klont den "dev"-Branch bei jedem Build frisch (kein offizielles
+  # docker-base-Image wie bei Shopware verfuegbar) -> Updates = Image neu
+  # bauen (--no-cache), nicht "git pull" im laufenden Container.
+  # ========================================
+  app:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM serversideup/php:8.4-fpm-nginx
+        USER root
+        RUN apt-get update && apt-get install -y --no-install-recommends \
+            ffmpeg jpegoptim optipng pngquant gifsicle libvips42 git curl unzip zip && \
+            rm -rf /var/lib/apt/lists/*
+        RUN install-php-extensions bcmath curl exif gd imagick intl mbstring xml zip pdo_mysql redis vips ffi
+        RUN git clone --branch dev --depth 1 https://github.com/pixelfed/pixelfed.git /var/www/html && \
+            composer install --no-ansi --no-interaction --optimize-autoloader && \
+            chown -R www-data:www-data /var/www/html && \
+            find /var/www/html -type d -exec chmod 755 {} \; && \
+            find /var/www/html -type f -exec chmod 644 {} \; && \
+            chmod -R ug+rwx /var/www/html/storage /var/www/html/bootstrap/cache
+        USER www-data
+        EXPOSE 8080
+    image: ${COMPOSE_PROJECT_NAME}-app:latest
+    container_name: ${COMPOSE_PROJECT_NAME}-app
+    restart: unless-stopped
+    environment: &pixelfed-env
+      - TZ=${TIMEZONE}
+      - SSL_MODE=off
+      - PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT}
+      - PHP_POST_MAX_SIZE=${PHP_UPLOAD_LIMIT}
+      - PHP_UPLOAD_MAX_FILE_SIZE=${PHP_UPLOAD_LIMIT}
+      - PHP_OPCACHE_ENABLE=1
+      - APP_NAME=${APP_NAME}
+      - APP_KEY=${APP_KEY}
+      - APP_ENV=${APP_ENV}
+      - APP_DEBUG=${APP_DEBUG}
+      - APP_URL=${APP_URL}
+      - APP_DOMAIN=${APP_DOMAIN}
+      - ADMIN_DOMAIN=${ADMIN_DOMAIN}
+      - SESSION_DOMAIN=${SESSION_DOMAIN}
+      - TRUST_PROXIES=${TRUST_PROXIES}
+      - OPEN_REGISTRATION=${OPEN_REGISTRATION}
+      - PF_USER_INVITES=${PF_USER_INVITES}
+      - ENFORCE_EMAIL_VERIFICATION=${ENFORCE_EMAIL_VERIFICATION}
+      - PF_MAX_USERS=${PF_MAX_USERS}
+      - OAUTH_ENABLED=${OAUTH_ENABLED}
+      - INSTANCE_DISCOVER_PUBLIC=${INSTANCE_DISCOVER_PUBLIC}
+      - PF_OPTIMIZE_IMAGES=${PF_OPTIMIZE_IMAGES}
+      - IMAGE_QUALITY=${IMAGE_QUALITY}
+      - MAX_PHOTO_SIZE=${MAX_PHOTO_SIZE}
+      - MAX_CAPTION_LENGTH=${MAX_CAPTION_LENGTH}
+      - MAX_ALBUM_LENGTH=${MAX_ALBUM_LENGTH}
+      - ACTIVITY_PUB=${ACTIVITY_PUB}
+      - AP_REMOTE_FOLLOW=${AP_REMOTE_FOLLOW}
+      - AP_INBOX=${AP_INBOX}
+      - AP_OUTBOX=${AP_OUTBOX}
+      - AP_SHAREDINBOX=${AP_SHAREDINBOX}
+      - DB_CONNECTION=mysql
+      - DB_HOST=sql
+      - DB_PORT=3306
+      - DB_DATABASE=${SQL_DATABASE}
+      - DB_USERNAME=${SQL_USER}
+      - DB_PASSWORD=${SQL_PASSWORD}
+      - REDIS_CLIENT=phpredis
+      - REDIS_SCHEME=tcp
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - SESSION_DRIVER=${SESSION_DRIVER}
+      - CACHE_DRIVER=${CACHE_DRIVER}
+      - QUEUE_DRIVER=${QUEUE_DRIVER}
+      - BROADCAST_DRIVER=${BROADCAST_DRIVER}
+      - LOG_CHANNEL=${LOG_CHANNEL}
+      - HORIZON_PREFIX=${HORIZON_PREFIX}
+      - MAIL_DRIVER=${MAIL_DRIVER}
+      - MAIL_HOST=${MAIL_HOST}
+      - MAIL_PORT=${MAIL_PORT}
+      - MAIL_USERNAME=${MAIL_USERNAME}
+      - MAIL_PASSWORD=${MAIL_PASSWORD}
+      - MAIL_ENCRYPTION=${MAIL_ENCRYPTION}
+      - MAIL_FROM_ADDRESS=${MAIL_FROM_ADDRESS}
+      - MAIL_FROM_NAME=${MAIL_FROM_NAME}
+      - MAIL_AUTO_TLS=${MAIL_AUTO_TLS}
+      - PF_ENABLE_CLOUD=${PF_ENABLE_CLOUD}
+      - FILESYSTEM_CLOUD=${FILESYSTEM_CLOUD}
+      # Automatisiert einmalig noetige Laravel-Schritte bei jedem Start
+      # (serversideup-Image-Feature). Migration ist bewusst mit Isolation
+      # (Lock), damit horizon/scheduler nicht gleichzeitig migrieren.
+      - AUTORUN_ENABLED=true
+      - AUTORUN_LARAVEL_MIGRATION=true
+      - AUTORUN_LARAVEL_MIGRATION_ISOLATION=true
+      - AUTORUN_LARAVEL_STORAGE_LINK=true
+      - AUTORUN_LARAVEL_EVENT_CACHE=true
+      - AUTORUN_LARAVEL_ROUTE_CACHE=true
+      - AUTORUN_LARAVEL_VIEW_CACHE=true
+      - AUTORUN_LARAVEL_CONFIG_CACHE=true
+    volumes:
+      - storage-data:/var/www/html/storage
+      - bootstrap-cache-data:/var/www/html/bootstrap/cache
+      - ./configs/php/pixelfed.ini:/usr/local/etc/php/conf.d/zz-pixelfed.ini:ro
+    networks:
+      - default
+      - ${PROXY_NETWORK}
+    depends_on:
+      sql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # "wget" ist im serversideup/php-Image NICHT vorhanden (getestet,
+      # "executable file not found") - curl ist Teil des Images.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/v1/instance"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # ----------------------------------------
+      # Self-Healing
+      # ----------------------------------------
+      - autoheal=true
+      - autoheal.stop.timeout=10
+      # ----------------------------------------
+      # Traefik
+      # ----------------------------------------
+      - traefik.enable=true
+      - traefik.docker.network=${PROXY_NETWORK}
+      # HTTP -> HTTPS Redirect
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.entrypoints=web-http
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-http.middlewares=redirect-to-https@file
+      # HTTPS Router
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.rule=${HOSTRULE}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.entrypoints=websecure-https
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}.tls.certresolver=letsEncrypt
+      # serversideup/php-nginx-Image: nginx lauscht auf Port 8080
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}.loadbalancer.server.port=8080
+
+  # ========================================
+  # Horizon (Queue-Worker + Dashboard unter /horizon)
+  # Selbes Image wie app (kein eigener build-Block noetig), nur der Prozess
+  # wechselt. "docker compose build" (baut ueber den app-Service) muss VOR
+  # dem ersten "up" gelaufen sein.
+  # ========================================
+  horizon:
+    image: ${COMPOSE_PROJECT_NAME}-app:latest
+    container_name: ${COMPOSE_PROJECT_NAME}-horizon
+    restart: unless-stopped
+    command: ["php", "artisan", "horizon"]
+    environment: *pixelfed-env
+    volumes:
+      - storage-data:/var/www/html/storage
+      - bootstrap-cache-data:/var/www/html/bootstrap/cache
+      - ./configs/php/pixelfed.ini:/usr/local/etc/php/conf.d/zz-pixelfed.ini:ro
+    networks:
+      - default
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "artisan", "horizon:status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - autoheal=true
+      - autoheal.stop.timeout=30
+
+  # ========================================
+  # Scheduler (Laravel Task-Scheduler, "schedule:work" laeuft dauerhaft
+  # und ersetzt damit den sonst noetigen "* * * * * artisan schedule:run"
+  # Cronjob)
+  # ========================================
+  scheduler:
+    image: ${COMPOSE_PROJECT_NAME}-app:latest
+    container_name: ${COMPOSE_PROJECT_NAME}-scheduler
+    restart: unless-stopped
+    command: ["php", "artisan", "schedule:work"]
+    environment: *pixelfed-env
+    volumes:
+      - storage-data:/var/www/html/storage
+      - bootstrap-cache-data:/var/www/html/bootstrap/cache
+      - ./configs/php/pixelfed.ini:/usr/local/etc/php/conf.d/zz-pixelfed.ini:ro
+    networks:
+      - default
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      # Ohne expliziten Override erbt der Container den nginx/php-fpm-
+      # Healthcheck des Base-Images (curl auf :8080) - scheduler laeuft
+      # aber nur "schedule:work" ohne Webserver und waere damit dauerhaft
+      # "unhealthy" -> Autoheal-Neustartschleife (getestet). Eigenes
+      # Healthcheck-Binary des Images fuer genau diesen Fall verwenden.
+      test: ["CMD", "healthcheck-schedule"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - autoheal=true
+      - autoheal.stop.timeout=10
+
+  # ========================================
+  # Redis (Cache + Sessions + Queue/Horizon, appendonly fuer persistente
+  # Queues)
+  # ========================================
+  redis:
+    image: redis:7-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass ${REDIS_PASSWORD}
+      --appendfsync everysec
+    environment:
+      - TZ=${TIMEZONE}
+    volumes:
+      - redis-data:/data
+    networks:
+      default:
+        aliases:
+          - redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - autoheal=true
+      - autoheal.stop.timeout=10
+
+  # ========================================
+  # MariaDB (DB-Backup ueber shyim docker-backup Labels)
+  # ========================================
+  sql:
+    image: mariadb:11.8
+    container_name: ${COMPOSE_PROJECT_NAME}-sql
+    restart: unless-stopped
+    environment:
+      - MYSQL_ROOT_PASSWORD=${SQL_ROOT_PASSWORD}
+      - MYSQL_DATABASE=${SQL_DATABASE}
+      - MYSQL_USER=${SQL_USER}
+      - MYSQL_PASSWORD=${SQL_PASSWORD}
+      - MARIADB_AUTO_UPGRADE=1
+      - MYSQL_CHARSET=utf8mb4
+      - TZ=${TIMEZONE}
+    volumes:
+      - sql-data:/var/lib/mysql
+    networks:
+      default:
+        aliases:
+          - mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -uroot -p\"${SQL_ROOT_PASSWORD}\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Self-Healing (DB braucht laengeren Stop-Timeout)
+      - autoheal=true
+      - autoheal.stop.timeout=30
+      # DB-Backup via shyim (Schedule = 5-Feld-Cron!). MariaDB ist
+      # mysql-kompatibel, daher type=mysql (wie im Shopware-Vorbild).
+      - docker-backup.enable=true
+      - docker-backup.db.type=mysql
+      - docker-backup.db.schedule=${BACKUP_SCHEDULE}
+      - docker-backup.db.retention=${BACKUP_RETENTION}
+
+  # ========================================
+  # Backup-Helper (idle) - Ziel fuer den Ofelia Datei-Backup job-exec
+  # (shyim sichert nur named volumes; storage/bootstrap-cache sind hier
+  # ebenfalls named volumes, aber mit Bind-Device -> siehe Volumes-Block)
+  # ========================================
+  backup-helper:
+    image: alpine:3.21
+    container_name: ${COMPOSE_PROJECT_NAME}-backup-helper
+    command: ["tail", "-f", "/dev/null"]
+    environment:
+      - TZ=${TIMEZONE}
+    networks:
+      - default
+    restart: unless-stopped
+    volumes:
+      - storage-data:/var/www/html/storage:ro          # Medien (read-only)
+      - bootstrap-cache-data:/var/www/html/bootstrap/cache:ro
+      - ${BACKUP_PATH}:/backups:rw                       # Ziel fuer die tar-Archive
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      # Datei-Backup via Ofelia: taeglich 05:00 tar.gz, Retention 5 Tage (6-Feld-Cron!)
+      - ofelia.enabled=true
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-files.schedule=0 0 5 * * *
+      - ofelia.job-exec.${COMPOSE_PROJECT_NAME}-files.command=sh -c "mkdir -p /backups/${COMPOSE_PROJECT_NAME}/files && tar czf /backups/${COMPOSE_PROJECT_NAME}/files/files-$$(date +%Y%m%d-%H%M%S).tar.gz -C /var/www/html storage bootstrap/cache && find /backups/${COMPOSE_PROJECT_NAME}/files -name '*.tar.gz' -mtime +5 -delete"
+
+# ========================================
+# Networks
+# ========================================
+networks:
+  default:
+    driver: bridge
+  traefik_proxy_network:
+    external: true
+    name: ${PROXY_NETWORK}
+
+# ========================================
+# Volumes (named volumes mit bind-Device -> Daten im ./volumes Ordner)
+# Hinweis: relative device-Pfade loest Compose v2 selbst gegen das
+# Verzeichnis DIESER Compose-Datei auf - robuster als ${PWD}. Die
+# device-Zielverzeichnisse selbst legt der "local"-Treiber NICHT an,
+# muessen also existieren -> siehe volumes/*/.gitkeep in .gitignore.
+# ========================================
+volumes:
+  storage-data:
+    driver: local
+    driver_opts:
+      device: ./volumes/storage
+      o: bind
+      type: none
+
+  bootstrap-cache-data:
+    driver: local
+    driver_opts:
+      device: ./volumes/bootstrap-cache
+      o: bind
+      type: none
+
+  redis-data:
+    driver: local
+    driver_opts:
+      device: ./volumes/redis
+      o: bind
+      type: none
+
+  sql-data:
+    driver: local
+    driver_opts:
+      device: ./volumes/sql
+      o: bind
+      type: none
+# ========================================
+# Pixelfed - docker-compose.yml - ENDE
+# ========================================

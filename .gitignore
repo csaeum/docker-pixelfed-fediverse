@@ -1,0 +1,40 @@
+# .gitignore - Pixelfed - START
+
+# ========================================
+# Laufzeitdaten (niemals ins Git)
+# ========================================
+# Persistente Daten (Medien, Bootstrap-Cache, DB, Redis). Die Verzeichnisse
+# selbst bleiben getrackt (.gitkeep) - der "local"-Volume-Treiber mit
+# o:bind/type:none legt sie NICHT selbst an, ein frischer Deploy braeche
+# sonst beim ersten "docker compose up" ab, weil das device-Zielverzeichnis
+# fehlt. Mehrstufig (volumes/**), weil volumes/storage das komplette
+# Laravel-Storage-Skelett (storage/framework/{cache/data,sessions,testing,
+# views}, storage/app/public, storage/logs) enthalten muss - ohne diese
+# Unterordner bricht Pixelfed schon bei "storage:link"/View-Cache
+# ("Please provide a valid cache path", getestet).
+volumes/**
+!volumes/**/
+!volumes/**/.gitkeep
+# Logs
+logs/
+
+# ========================================
+# CI/CD Build-Artefakte (lokaler Pipeline-Test)
+# ========================================
+dist/
+
+# ========================================
+# Lokale Overrides / echte Secrets
+# ========================================
+.env.local
+.env.*.local
+docker-compose.*.local.yml
+docker-compose.*.local.yaml
+
+# ========================================
+# IDE / OS
+# ========================================
+*.iml
+.DS_Store
+
+# .gitignore - Pixelfed - ENDE
