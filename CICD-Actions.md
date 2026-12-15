@@ -1,50 +1,51 @@
 <!-- CICD-Actions.md - Pixelfed - START -->
 # CI/CD – Pixelfed Stack
 
-Self-hosted Forgejo, moeglichst ohne externe Actions (Runner-Abhaengigkeiten gering halten).
+Self-hosted Forgejo, möglichst ohne externe Actions (Runner-Abhängigkeiten gering halten).
 Pipeline nur als echtes Gate – kein Job-Theater.
-
-## Sinnvolle Checks fuer diesen Stack
-
-- **Compose-Validierung:** `docker compose config -q`
-  (prueft Syntax + dass alle `.env`-Variablen aufgeloest werden)
-- **YAML-Lint:** `yamllint docker-compose.yml configs`
-- **Cron-Format:** Ofelia-Schedules sind **6-Feld** (mit Sekunden!),
-  shyim-Schedules **5-Feld** – bei Aenderungen pruefen.
-- **Secret-Scan:** keine echten Passwoerter/Domains/APP_KEY committen
-  (`.env` darf nur Platzhalter `CHANGE_ME` / `example.*` enthalten)
 
 ## Pipeline (`.forgejo/workflows/ci.yml`)
 
-Runner-Label: `ubuntu-latest`. **Ganz ohne externe Actions** – Checkout per `git clone` (kein
-`uses:`, vermeidet die Action-Cache-Abhängigkeit des Runners); Compose-Tool: bevorzugt das
-**docker compose v2** des Runners (das `ubuntu-latest`-Image muss es mitbringen – hier
-`catthehacker/ubuntu:act-latest`; nötig für v2-only-Keys wie `dockerfile_inline`), sonst apt
-`docker-compose-v2`, sonst apt `docker-compose` (v1). **Kein** 64-MB-github-Download mehr.
-`yamllint` über apt, `gitleaks` als gepinnte Binär-Datei.
+Läuft bei jedem Push, bei Pull Requests auf `main` und bei Release-Tags. Checkout per
+`git clone` (kein `uses:`).
 
-- **Job `validate`** – läuft bei jedem Push/PR auf `main` und bei jedem Tag:
-  `docker compose config -q` (daemon-frei) + `yamllint` (relaxed) + `gitleaks dir .`
-  (scannt nur den Working-Tree, nicht die Historie).
-- **Job `release`** – nur bei Tag `v*` (z. B. `v1.1`):
-  baut ein schlankes Deploy-ZIP (nur `docker-compose.yml`, `.env`, `README.md`, `Projekt.md`,
-  `configs/` – ohne `volumes/`, `logs/`, `.git`, `.idea`, Meta-Dateien) und hängt es an ein
-  Forgejo-Release.
+- **`security`:** Gitleaks (komplette Historie), Trivy und Semgrep mit festen Versionen und
+  Prüfsummen. Fehlalarme nur gezielt ausnehmen, mit Begründung (siehe `AI-Rules-MD` → `git.md`).
+- **`validate`:** `docker compose config -q` (ohne Docker-Daemon) und `yamllint` (relaxed).
+- **`release`:** nur bei einem Tag `vJJJJ-MM-X` und erst nach grünem `security` und `validate`.
+  Baut ein Deploy-ZIP (`docker-compose.yml`, `.env`, `README.md`, `Projekt.md`, `LICENSE`,
+  `configs/`, `volumes/` als leeres Gerüst) und legt ein **Forgejo-Release** an. Die Release-Notes erzeugt
+  `.forgejo/scripts/release-notes.sh` aus den Conventional-Commits seit dem vorigen Release-Tag
+  (Neu, Behoben, Abhängigkeiten und Images, Weitere Änderungen).
 
-Kein Codeberg-Backup/-Mirror in dieser Pipeline (anders als beim Shopware-Vorbild) – bewusst
-entfernt, da das Org-Repo auf Codeberg dafür manuell vorab angelegt sein müsste
-("Push to create is not enabled for organizations", getestet mit Tag v1.0).
+## Stack-spezifische Prüfpunkte
 
-## Benötigte Secrets / Variablen (Repo- oder Org-Ebene)
+- **Cron-Format:** Ofelia-Schedules sind **6-Feld** (mit Sekunden!), shyim-Schedules **5-Feld**. Bei Änderungen prüfen.
+- **Platzhalter:** `.env` enthält nur `CHANGE_ME` / `example.*`, nie echte Passwörter, Domains oder `APP_KEY`.
+- **Compose v2:** Der Stack nutzt `dockerfile_inline`, das nur Docker Compose v2 versteht. Der `validate`-Job bevorzugt das Compose v2 des Runners.
 
-- `secrets.GITHUB_TOKEN` – wird von Forgejo automatisch bereitgestellt (Forgejo-Release + Checkout).
+## GitHub (zweite Prüfstufe)
+
+`.github/workflows/release.yml` läuft nur bei Release-Tags (CodeQL, nur bei öffentlichem Repo).
+`.github/dependabot.yml` meldet neue Images (`docker-compose`) und Action-Versionen. Dependabot-PRs
+sind nur Hinweise, Updates setzt du auf Forgejo um (der Push-Mirror löscht GitHub-Branches).
+
+## Secrets / Variablen
+
+Keine eigenen nötig. `secrets.GITHUB_TOKEN` stellt Forgejo automatisch bereit (Checkout und Release).
 
 ## Release auslösen
 
+Nach dem Merge in `main`:
+
 ```bash
-git tag v1.1
-git push origin v1.1
+git fetch --tags
+git tag --list "v$(date +%Y-%m)-*" --sort=-version:refname
+git tag -a v2026-12-1 -m "Release v2026-12-1"
+git push origin v2026-12-1
 ```
+
+Die Nummer am Ende zählt die Releases im Monat und beginnt jeden Monat neu bei 1.
 
 ## Hinweis
 
