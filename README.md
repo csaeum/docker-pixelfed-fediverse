@@ -184,21 +184,19 @@ docker compose down
 
 ---
 
-## 10. CI/CD
+## 10. CI/CD & Releases
 
-Die Pipeline (`.forgejo/workflows/ci.yml`) läuft self-hosted auf Forgejo, ganz ohne externe
-Actions (Checkout per `git clone`). Es gibt **keinen Code-Mirror** nach Codeberg:
+Die Pipeline (`.forgejo/workflows/ci.yml`) läuft self-hosted auf Forgejo, ganz ohne externe Actions (Checkout per `git clone`):
 
-- **`validate`** (jeder Push/PR auf `main` + Tags): `docker compose config -q`, `yamllint`
-  (relaxed) und `gitleaks` (nur Working-Tree).
-- **`release`** (nur Tag `v*`): baut ein schlankes Deploy-ZIP und hängt es an ein
-  **Forgejo-Release**.
+- **`security`**: Gitleaks (Historie), Trivy und Semgrep.
+- **`validate`**: `docker compose config -q` und `yamllint` (relaxed).
+- **`release`** (nur Tag `vJJJJ-MM-X`): baut ein schlankes Deploy-ZIP (mit leerem `volumes/`-Gerüst) und legt ein **Forgejo-Release** mit Änderungsliste an. Die Liste kommt aus den Commits seit dem vorigen Release.
 
-Release auslösen:
+Release auslösen (nach dem Merge in `main`):
 
 ```bash
-git tag v1.1
-git push origin v1.1
+git tag -a v2026-12-1 -m "Release v2026-12-1"
+git push origin v2026-12-1
 ```
 
 Details siehe `CICD-Actions.md`.
